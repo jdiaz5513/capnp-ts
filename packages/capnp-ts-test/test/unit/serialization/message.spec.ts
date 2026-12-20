@@ -27,6 +27,11 @@ function makeFrame(segmentCount: number, segmentWords = 1): ArrayBuffer {
   return frame;
 }
 
+function fromHex(hex: string): ArrayBuffer {
+  const bytes = Buffer.from(hex, "hex");
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+}
+
 void tap.test("new Message(ArrayBuffer, false)", (t) => {
   const message = new Message(SEGMENTED_UNPACKED, false);
 
@@ -55,6 +60,40 @@ void tap.test("new Message(Buffer)", (t) => {
   const message = new Message(Buffer.from(SEGMENTED_PACKED));
 
   compareBuffers(t, message.toArrayBuffer(), SEGMENTED_UNPACKED, "should read packed messages from a Buffer");
+
+  t.end();
+});
+
+void tap.test("new Message(packed) handles runs and spans across segment boundaries", (t) => {
+  // Two segments of two and three words. A three-word zero run starts in segment 0 and ends in segment 1.
+  const zeroMessage = new Message(Buffer.from("1101020103000201420143", "hex"));
+
+  compareBuffers(
+    t,
+    zeroMessage.getSegment(0).buffer,
+    fromHex("00".repeat(16)),
+    "should decode a zero run that fills the first segment"
+  );
+  compareBuffers(
+    t,
+    zeroMessage.getSegment(1).buffer,
+    fromHex("000000000000000042000000000000004300000000000000"),
+    "should carry the rest of the zero run into the next segment"
+  );
+
+  // Three one-word segments. A span begins in segment 0 and its payload continues across segments 1 and 2.
+  const spanMessage = new Message(
+    Buffer.from("110201110101" + "ff" + "ab".repeat(8) + "02" + "ab".repeat(16), "hex")
+  );
+
+  for (let i = 0; i < 3; i++) {
+    compareBuffers(
+      t,
+      spanMessage.getSegment(i).buffer,
+      fromHex("ab".repeat(8)),
+      `should carry the rest of the span across segment boundary ${i + 1}`
+    );
+  }
 
   t.end();
 });
