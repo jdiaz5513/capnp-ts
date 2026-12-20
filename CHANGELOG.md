@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file. Entries are drafted from [Conventional Commits](https://www.conventionalcommits.org) by the release script (`nix run .#release`).
 
+## [0.9.4](https://github.com/jdiaz5513/capnp-ts/compare/v0.9.3...v0.9.4) (2026-12-20)
+
+### Security
+
+  * validate packed message frames before allocating; a crafted packed message of a few bytes could exhaust memory and abort the process ([GHSA-g6p8-7gc4-w5h5](https://github.com/jdiaz5513/capnp-ts/security/advisories/GHSA-g6p8-7gc4-w5h5))
+  ([65d0e2d](https://github.com/jdiaz5513/capnp-ts/commit/65d0e2dcea80115b3c7b2df5f928717dbc21ae8e))
+
+This security patch contains a few minor changes to decoding behavior:
+- Unpacked frames with more than 512 segments are now rejected.
+- `unpack()` and `PackedReader.read()` now throw on truncated input.
+- Some valid packed multi-segment messages from other encoders will throw until (#205)[https://github.com/jdiaz5513/capnp-ts/issues/205] is resolved.
+
 ## [0.9.3](https://github.com/jdiaz5513/capnp-ts/compare/v0.9.2...v0.9.3) (2026-08-20)
 
 ### Features
