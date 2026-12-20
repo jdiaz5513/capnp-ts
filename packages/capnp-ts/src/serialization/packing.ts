@@ -327,6 +327,8 @@ export function unpack(src: Uint8Array, srcOffset: number, dst: Uint8Array): num
 
 export class PackedReader {
   private lastTag = PackedTag.NONZERO_NONSPAN;
+  private pendingZeroBytes = 0;
+  private pendingSpanBytes = 0;
 
   constructor(private readonly src: Uint8Array, private offset = 0) {}
 
@@ -336,7 +338,7 @@ export class PackedReader {
    */
 
   getMaxRemainingByteLength(): number {
-    return (this.src.byteLength - this.offset + 1) * MAX_PACK_EXPANSION;
+    return this.pendingZeroBytes + (this.src.byteLength - this.offset + 1) * MAX_PACK_EXPANSION;
   }
 
   read(dst: Uint8Array): number {
@@ -349,22 +351,38 @@ export class PackedReader {
     let lastTag = this.lastTag;
 
     while (di < dstLen) {
+      if (this.pendingZeroBytes > 0) {
+        const count = Math.min(this.pendingZeroBytes, dstLen - di);
+
+        dst.fill(0, di, di + count);
+        di += count;
+        this.pendingZeroBytes -= count;
+        continue;
+      }
+
+      if (this.pendingSpanBytes > 0) {
+        const count = Math.min(this.pendingSpanBytes, dstLen - di);
+
+        if (si + count > srcLen) throw new Error(MSG_PACK_TRUNCATED);
+
+        dst.set(src.subarray(si, si + count), di);
+        si += count;
+        di += count;
+        this.pendingSpanBytes -= count;
+        continue;
+      }
+
       if (si >= srcLen) throw new Error(MSG_PACK_TRUNCATED);
 
       const tag = src[si];
 
       if (lastTag === PackedTag.ZERO) {
-        di += tag * 8;
         si++;
+        this.pendingZeroBytes = tag * 8;
         lastTag = PackedTag.NONZERO_NONSPAN;
       } else if (lastTag === PackedTag.SPAN) {
-        const end = si + 1 + tag * 8;
-
-        if (end > srcLen) throw new Error(MSG_PACK_TRUNCATED);
-
-        dst.set(src.subarray(si + 1, end), di);
-        di += tag * 8;
-        si = end;
+        si++;
+        this.pendingSpanBytes = tag * 8;
         lastTag = PackedTag.NONZERO_NONSPAN;
       } else {
         // Every byte the tag calls for has to be there.
