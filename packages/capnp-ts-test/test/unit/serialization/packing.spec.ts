@@ -10,6 +10,7 @@ import {
   getUnpackedByteLength,
   getZeroByteCount,
   pack,
+  PackedReader,
   unpack,
 } from "capnp-ts/src/serialization/packing";
 import { compareBuffers, readFileBuffer } from "../../util";
@@ -127,6 +128,56 @@ void tap.test("unpack()", (t) => {
     const dst = new Uint8Array(new ArrayBuffer(getUnpackedByteLength(packed)));
     unpack(new Uint8Array(packed), 0, dst);
     compareBuffers(t, dst.buffer, unpacked, name);
+  });
+
+  t.end();
+});
+
+void tap.test("PackedReader.read()", (t) => {
+  t.equal(
+    new PackedReader(new Uint8Array([0x00, 0x01])).read(new Uint8Array(16)),
+    2,
+    "should read a run of zero words",
+  );
+
+  // Reading past the end of the buffer used to yield zeroes instead of throwing, letting a few bytes pose as an
+  // arbitrarily large message.
+
+  t.throws(
+    () => new PackedReader(new Uint8Array()).read(new Uint8Array(8)),
+    /CAPNP-TS050/,
+    "should throw when the source is empty",
+  );
+
+  t.throws(
+    () => new PackedReader(new Uint8Array([0x07, 0x01])).read(new Uint8Array(8)),
+    /CAPNP-TS050/,
+    "should throw when a word is cut short",
+  );
+
+  t.throws(
+    () => new PackedReader(new Uint8Array([0x00])).read(new Uint8Array(16)),
+    /CAPNP-TS050/,
+    "should throw when a zero run has no count",
+  );
+
+  t.throws(
+    () => new PackedReader(new Uint8Array([0xff, 1, 2, 3, 4, 5, 6, 7, 8])).read(new Uint8Array(16)),
+    /CAPNP-TS050/,
+    "should throw when a span has no count",
+  );
+
+  t.throws(
+    () => new PackedReader(new Uint8Array([0xff, 1, 2, 3, 4, 5, 6, 7, 8, 0x01])).read(new Uint8Array(24)),
+    /CAPNP-TS050/,
+    "should throw when a span is cut short",
+  );
+
+  PACKING_DATA.forEach(({ name, packed, unpacked }) => {
+    t.ok(
+      new PackedReader(new Uint8Array(packed)).getMaxRemainingByteLength() >= unpacked.byteLength,
+      `${name}: should bound the remaining unpacked length from above`,
+    );
   });
 
   t.end();

@@ -3,7 +3,7 @@
  */
 
 import initTrace from "debug";
-import { DEFAULT_TRAVERSE_LIMIT, DEFAULT_BUFFER_SIZE } from "../constants";
+import { DEFAULT_TRAVERSE_LIMIT, DEFAULT_BUFFER_SIZE, MAX_STREAM_SEGMENTS } from "../constants";
 import {
   MSG_INVALID_FRAME_HEADER,
   MSG_SEGMENT_OUT_OF_BOUNDS,
@@ -257,6 +257,8 @@ export function initMessage(
  * @static
  * @param {ArrayBuffer} message An unpacked message with a framing header.
  * @returns {ArrayBuffer[]} An array of buffers containing the segment data.
+ * @throws {Error} MSG_INVALID_FRAME_HEADER If the framing header is not valid, or describes more segments or more bytes
+ * than `message` actually holds.
  */
 
 export function getFramedSegments(message: ArrayBuffer): ArrayBuffer[] {
@@ -264,31 +266,34 @@ export function getFramedSegments(message: ArrayBuffer): ArrayBuffer[] {
 
   const segmentCount = dv.getUint32(0, true) + 1;
 
-  const segments = new Array(segmentCount) as ArrayBuffer[];
-
   trace("reading %d framed segments from stream", segmentCount);
 
-  let byteOffset = 4 + segmentCount * 4;
-  byteOffset += byteOffset % 8;
+  const segmentByteLengths = getSegmentTable(dv, segmentCount, message.byteLength);
 
-  if (byteOffset + segmentCount * 4 > message.byteLength) {
-    throw new Error(MSG_INVALID_FRAME_HEADER);
-  }
+  const segments = new Array(segmentCount) as ArrayBuffer[];
+
+  let byteOffset = getFrameHeaderByteLength(segmentCount);
 
   for (let i = 0; i < segmentCount; i++) {
-    const byteLength = dv.getUint32(4 + i * 4, true) * 8;
+    segments[i] = message.slice(byteOffset, byteOffset + segmentByteLengths[i]);
 
-    if (byteOffset + byteLength > message.byteLength) {
-      throw new Error(MSG_INVALID_FRAME_HEADER);
-    }
-
-    segments[i] = message.slice(byteOffset, byteOffset + byteLength);
-
-    byteOffset += byteLength;
+    byteOffset += segmentByteLengths[i];
   }
 
   return segments;
 }
+
+/**
+ * The packed counterpart of `getFramedSegments()`: generates an ArrayBuffer for each segment of a _packed_ message with
+ * a stream framing header.
+ *
+ * @export
+ * @param {Uint8Array} src A packed message with a framing header.
+ * @returns {ArrayBuffer[]} An array of buffers containing the segment data.
+ * @throws {Error} MSG_INVALID_FRAME_HEADER If the framing header is not valid, or describes more segments, or more
+ * bytes, than `src` could possibly hold.
+ * @throws {Error} MSG_PACK_TRUNCATED If `src` ends before the message is complete.
+ */
 
 export function unpackFramedSegments(src: Uint8Array): ArrayBuffer[] {
   const reader = new PackedReader(src);
@@ -297,27 +302,74 @@ export function unpackFramedSegments(src: Uint8Array): ArrayBuffer[] {
   reader.read(firstWord);
   const segmentCount = new DataView(firstWord.buffer).getUint32(0, true) + 1;
 
-  const headerContentBytes = 4 + segmentCount * 4;
-  const headerWords = Math.ceil(headerContentBytes / 8);
-  const headerPadded = headerWords * 8;
+  const headerByteLength = getFrameHeaderByteLength(segmentCount);
 
-  const header = new Uint8Array(headerPadded);
+  const header = new Uint8Array(headerByteLength);
   header.set(firstWord);
-  if (headerPadded > 8) {
+  if (headerByteLength > 8) {
     reader.read(header.subarray(8));
   }
 
-  const hdv = new DataView(header.buffer);
-  const segments = new Array<ArrayBuffer>(segmentCount);
+  // The total unpacked length is only known once the data has been read, so the segment table is checked against the
+  // most the remaining packed bytes could expand to. read() throws if the source turns out to be shorter than that.
+
+  const maxMessageByteLength = headerByteLength + reader.getMaxRemainingByteLength();
+
+  const segmentByteLengths = getSegmentTable(new DataView(header.buffer), segmentCount, maxMessageByteLength);
+
+  const segments = new Array(segmentCount) as ArrayBuffer[];
 
   for (let i = 0; i < segmentCount; i++) {
-    const wordCount = hdv.getUint32(4 + i * 4, true);
-    const segDst = new Uint8Array(new ArrayBuffer(wordCount * 8));
-    reader.read(segDst);
-    segments[i] = segDst.buffer;
+    const segment = new Uint8Array(new ArrayBuffer(segmentByteLengths[i]));
+    reader.read(segment);
+    segments[i] = segment.buffer;
   }
 
   return segments;
+}
+
+/**
+ * Validates the segment count of a stream framing header and returns the byte length of the header: the segment table,
+ * padded to the next word boundary. The count comes straight off the wire, so this must be called before anything is
+ * allocated from it.
+ */
+
+function getFrameHeaderByteLength(segmentCount: number): number {
+  if (segmentCount > MAX_STREAM_SEGMENTS) {
+    throw new Error(MSG_INVALID_FRAME_HEADER);
+  }
+
+  return padToWord(4 + segmentCount * 4);
+}
+
+/**
+ * Validates the segment table of a stream framing header against `messageByteLength`, the total unpacked length of the
+ * message or an upper bound on it, and returns the byte length of each segment. The sizes come straight off the wire, so
+ * this must be called before anything is allocated from them.
+ */
+
+function getSegmentTable(hdv: DataView, segmentCount: number, messageByteLength: number): number[] {
+  let byteOffset = getFrameHeaderByteLength(segmentCount);
+
+  if (byteOffset > messageByteLength) {
+    throw new Error(MSG_INVALID_FRAME_HEADER);
+  }
+
+  const segmentByteLengths = new Array<number>(segmentCount);
+
+  for (let i = 0; i < segmentCount; i++) {
+    const byteLength = hdv.getUint32(4 + i * 4, true) * 8;
+
+    byteOffset += byteLength;
+
+    if (byteOffset > messageByteLength) {
+      throw new Error(MSG_INVALID_FRAME_HEADER);
+    }
+
+    segmentByteLengths[i] = byteLength;
+  }
+
+  return segmentByteLengths;
 }
 
 /**

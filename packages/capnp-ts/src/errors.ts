@@ -123,3 +123,9 @@ export const RPC_NO_MAIN_INTERFACE = "CAPNP-TS046 No bootstrap interface was off
 export const RPC_PROMISE_NOT_INITIALIZED = "CAPNP-TS047 RemotePromise was constructed outside the RPC runtime.";
 export const RPC_UNKNOWN_ANSWER_ID = "CAPNP-TS048 Call targets an unknown answer id.";
 export const RPC_UNKNOWN_EXPORT_ID = "CAPNP-TS049 Call targets an unknown export id.";
+
+// Packed message errors.
+//
+// Someone took a byte off the end. Rude.
+
+export const MSG_PACK_TRUNCATED = "CAPNP-TS050 Attempted to read past the end of a packed message.";

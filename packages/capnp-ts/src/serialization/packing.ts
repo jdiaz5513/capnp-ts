@@ -2,8 +2,8 @@
  * @author jdiaz5513
  */
 
-import { PACK_SPAN_THRESHOLD } from "../constants";
-import { MSG_PACK_NOT_WORD_ALIGNED } from "../errors";
+import { MAX_PACK_EXPANSION, PACK_SPAN_THRESHOLD } from "../constants";
+import { MSG_PACK_NOT_WORD_ALIGNED, MSG_PACK_TRUNCATED } from "../errors";
 
 /**
  * When packing a message there are two tags that are interpreted in a special way: `0x00` and `0xff`.
@@ -318,13 +318,30 @@ export function unpack(src: Uint8Array, srcOffset: number, dst: Uint8Array): num
   return new PackedReader(src, srcOffset).read(dst);
 }
 
+/**
+ * Unpacks a packed Cap'n Proto message sequentially into caller-provided buffers.
+ *
+ * Throws `MSG_PACK_TRUNCATED` if the source ends before a buffer has been filled; a missing byte is never passed off
+ * as a zero.
+ */
+
 export class PackedReader {
   private lastTag = PackedTag.NONZERO_NONSPAN;
 
   constructor(private readonly src: Uint8Array, private offset = 0) {}
 
+  /**
+   * An upper bound on the number of unpacked bytes `read()` can still produce from the remaining source. Cheap to
+   * compute, unlike the exact count, which takes a full pass over the remaining bytes.
+   */
+
+  getMaxRemainingByteLength(): number {
+    return (this.src.byteLength - this.offset + 1) * MAX_PACK_EXPANSION;
+  }
+
   read(dst: Uint8Array): number {
     const src = this.src;
+    const srcLen = src.byteLength;
     const dstLen = dst.byteLength;
     const start = this.offset;
     let di = 0;
@@ -332,6 +349,8 @@ export class PackedReader {
     let lastTag = this.lastTag;
 
     while (di < dstLen) {
+      if (si >= srcLen) throw new Error(MSG_PACK_TRUNCATED);
+
       const tag = src[si];
 
       if (lastTag === PackedTag.ZERO) {
@@ -339,12 +358,19 @@ export class PackedReader {
         si++;
         lastTag = PackedTag.NONZERO_NONSPAN;
       } else if (lastTag === PackedTag.SPAN) {
-        const spanBytes = tag * 8;
-        dst.set(src.subarray(si + 1, si + 1 + spanBytes), di);
-        di += spanBytes;
-        si += 1 + spanBytes;
+        const end = si + 1 + tag * 8;
+
+        if (end > srcLen) throw new Error(MSG_PACK_TRUNCATED);
+
+        dst.set(src.subarray(si + 1, end), di);
+        di += tag * 8;
+        si = end;
         lastTag = PackedTag.NONZERO_NONSPAN;
       } else {
+        // Every byte the tag calls for has to be there.
+
+        if (si + getHammingWeight(tag) >= srcLen) throw new Error(MSG_PACK_TRUNCATED);
+
         si++;
         for (let bit = 1; bit <= 0x80; bit <<= 1) {
           if ((tag & bit) !== 0) dst[di] = src[si++];

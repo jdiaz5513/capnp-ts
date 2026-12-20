@@ -3,12 +3,29 @@ import tap from "tap";
 import * as C from "capnp-ts/src/constants";
 import { Message } from "capnp-ts/src/serialization";
 import { MultiSegmentArena } from "capnp-ts/src/serialization/arena";
-import { getFramedSegments, preallocateSegments } from "capnp-ts/src/serialization/message";
+import { getFramedSegments, preallocateSegments, unpackFramedSegments } from "capnp-ts/src/serialization/message";
+import { pack } from "capnp-ts/src/serialization/packing";
+import { padToWord } from "capnp-ts/src/util";
 import { Person } from "../../integration/serialization-demo";
 import { compareBuffers, readFileBuffer } from "../../util";
 
 const SEGMENTED_PACKED = readFileBuffer("test/data/segmented-packed.bin");
 const SEGMENTED_UNPACKED = readFileBuffer("test/data/segmented.bin");
+
+/** Build an unpacked stream frame holding `segmentCount` segments of `segmentWords`, zero words each. */
+
+function makeFrame(segmentCount: number, segmentWords = 1): ArrayBuffer {
+  const frame = new ArrayBuffer(padToWord(4 + segmentCount * 4) + segmentCount * segmentWords * 8);
+  const dv = new DataView(frame);
+
+  dv.setUint32(0, segmentCount - 1, true);
+
+  for (let i = 0; i < segmentCount; i++) {
+    dv.setUint32(4 + i * 4, segmentWords, true);
+  }
+
+  return frame;
+}
 
 void tap.test("new Message(ArrayBuffer, false)", (t) => {
   const message = new Message(SEGMENTED_UNPACKED, false);
@@ -104,6 +121,71 @@ void tap.test("getFramedSegments()", (t) => {
         ]).buffer
       ),
     "should throw when message is truncated"
+  );
+
+  t.doesNotThrow(
+    () => getFramedSegments(makeFrame(C.MAX_STREAM_SEGMENTS)),
+    "should accept the maximum number of segments",
+  );
+
+  t.throws(
+    () => getFramedSegments(makeFrame(C.MAX_STREAM_SEGMENTS + 1)),
+    /CAPNP-TS001/,
+    "should throw when there are too many segments",
+  );
+
+  t.end();
+});
+
+void tap.test("unpackFramedSegments()", (t) => {
+  const packed = new Message(makeFrame(C.MAX_STREAM_SEGMENTS), false).toPackedArrayBuffer();
+
+  t.equal(
+    unpackFramedSegments(new Uint8Array(packed)).length,
+    C.MAX_STREAM_SEGMENTS,
+    "should accept the maximum number of segments",
+  );
+
+  t.throws(
+    () => unpackFramedSegments(new Uint8Array(pack(makeFrame(C.MAX_STREAM_SEGMENTS + 1)))),
+    /CAPNP-TS001/,
+    "should throw when there are too many segments",
+  );
+
+  // Each of these is a single packed word claiming an enormous number of segments, with no header or segment data
+  // behind it. The reader used to make up zeroes for everything past the end of the buffer, so the segment loop ran for
+  // as many iterations as an attacker asked for, allocating two objects per segment until the process died.
+
+  const BOMBS: [number[], string][] = [
+    [[0x07, 0xff, 0xff, 0x7f], "2^23"],
+    [[0x07, 0xff, 0xff, 0xff], "2^24"],
+    [[0x0f, 0xff, 0xff, 0xff, 0xff], "2^32"],
+  ];
+
+  BOMBS.forEach(([word, segments]) => {
+    t.throws(
+      () => new Message(Buffer.from(word)),
+      /CAPNP-TS001/,
+      `should reject a claim of ${segments} segments the buffer cannot supply`,
+    );
+  });
+
+  t.throws(
+    () => new Message(new Uint8Array([0x10, 0x01])), // one segment of one word, with no data
+    /CAPNP-TS050/,
+    "should throw when the segment data is truncated",
+  );
+
+  t.throws(
+    () => new Message(new Uint8Array([0xf0, 0xff, 0xff, 0xff, 0xff])), // one segment of 2^32 words
+    /CAPNP-TS001/,
+    "should throw when a segment is larger than the buffer could supply, before allocating it",
+  );
+
+  t.throws(
+    () => new Message(new Uint8Array([0x01, 0x02])), // three segments, with the rest of the header missing
+    /CAPNP-TS050/,
+    "should throw when the packed header is truncated",
   );
 
   t.end();

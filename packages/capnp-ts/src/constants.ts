@@ -94,6 +94,18 @@ export const NATIVE_LITTLE_ENDIAN = tmpWord.getUint8(0) === 0x02;
 export const PACK_SPAN_THRESHOLD = 2;
 
 /**
+ * The most that packed input can expand to when unpacked, per byte of itself. The best compression the packing format
+ * can achieve is a run of zero words: two bytes (a ZERO tag and its count) for up to 2048 bytes. A reader that has
+ * already consumed a ZERO or SPAN tag can still get 2040 bytes out of the single count byte left behind, so the bound
+ * for `n` remaining bytes is `(n + 1) * MAX_PACK_EXPANSION`.
+ *
+ * This lets a frame header's claims be rejected before anything is allocated for them; the exact length is only known
+ * once the data is actually read.
+ */
+
+export const MAX_PACK_EXPANSION = 1024;
+
+/**
  * How far to travel into a nested pointer structure during a deep copy; when this limit is exhausted the copy
  * operation will throw an error.
  */
